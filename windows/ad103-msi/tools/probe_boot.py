@@ -92,17 +92,21 @@ class Firmware:
             raise ValueError('Firmware variable readback mismatch: ' + name)
 
 
-def decode_option(data):
+def option_header(data):
     if data is None or len(data) < 12:
         raise ValueError('Missing or truncated firmware load option')
     flags, length = struct.unpack_from('<IH', data)
     end = 6
     while end + 2 <= len(data) and data[end:end + 2] != b'\0\0':
         end += 2
-    if end + 2 + length > len(data) or not length:
+    if end + 2 > len(data) or data[end:end + 2] != b'\0\0' or end + 2 + length > len(data) or not length:
         raise ValueError('Invalid load option lengths')
     description = data[6:end].decode('utf-16-le')
-    path = data[end + 2:end + 2 + length]
+    return flags, description, data[end + 2:end + 2 + length]
+
+
+def decode_option(data):
+    flags, description, path = option_header(data)
     offset = 0
     nodes = []
     while offset + 4 <= len(path):
@@ -186,7 +190,9 @@ def inventory(firmware, profile):
     for number in struct.unpack('<' + 'H' * (len(order) // 2), order):
         name = f'Boot{number:04X}'
         data = firmware.read(name)
-        _, description, _ = decode_option(data)
+        # Unrelated firmware options may contain vendor-specific path lists.
+        # Preserve them; only the selected Windows option needs our strict path.
+        _, description, _ = option_header(data)
         entries.append({'option': name, 'description': description})
         try:
             option = option_for_probe(data, profile)

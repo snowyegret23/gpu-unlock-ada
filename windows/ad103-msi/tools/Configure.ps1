@@ -9,9 +9,9 @@ if ($board.Product -ne 'MAG B650M MORTAR WIFI (MS-7D76)') { throw 'Unexpected mo
 $systemDisks = @(Get-Disk | Where-Object IsSystem)
 if ($systemDisks.Count -ne 1) { throw 'Expected one system disk.' }
 $esp = @(Get-Partition -DiskNumber $systemDisks[0].Number | Where-Object {
-    $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+    $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -and $_.IsSystem
 })
-if ($esp.Count -ne 1) { throw 'Expected one EFI system partition on the system disk.' }
+if ($esp.Count -ne 1) { throw 'Expected one active EFI system partition on the system disk.' }
 $esp = $esp[0]
 $sectorSize = $systemDisks[0].LogicalSectorSize
 if ($sectorSize -ne 512 -or $esp.Offset % $sectorSize -or $esp.Size % $sectorSize) {
@@ -40,6 +40,7 @@ $profile = [ordered]@{
     esp_start_lba = [uint64]($esp.Offset / $sectorSize)
     esp_size_lba = [uint64]($esp.Size / $sectorSize)
     volume_path = $esp.AccessPaths[0]
+    windows_boot_manager_bytes = (Get-Item -LiteralPath $bootManager).Length
     windows_boot_manager_sha256 = (Get-FileHash -LiteralPath $bootManager -Algorithm SHA256).Hash.ToLowerInvariant()
     secure_boot = [bool](Confirm-SecureBootUEFI)
     capture_utc = [DateTime]::UtcNow.ToString('o')

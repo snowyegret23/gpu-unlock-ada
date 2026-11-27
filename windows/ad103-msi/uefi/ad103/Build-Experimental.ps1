@@ -11,19 +11,32 @@ try {
     $Python = & $Python -X utf8 -c 'import sys; print(sys.executable)'
     if ($LASTEXITCODE -ne 0) { throw 'Python resolution failed.' }
     $profile = Get-Content -LiteralPath '../../local/profile.json' -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($profile.device -ne '10de:2705' -or $profile.subsystem -ne '1462:513d' -or
-        $profile.bar0 -ne '0xf5000000' -or $profile.esp_partition -ne 1 -or
-        $profile.esp_start_lba -ne 2048 -or $profile.esp_size_lba -ne 409600) { throw 'Unexpected local profile.' }
+    if ($profile.schema -ne 1 -or $profile.device -ne '10de:2705' -or $profile.subsystem -ne '1462:513d' -or
+        $profile.bar0 -ne '0xf5000000' -or $profile.board -ne 'MAG B650M MORTAR WIFI (MS-7D76)' -or
+        $profile.esp_partition -lt 1 -or $profile.esp_start_lba -lt 1 -or $profile.esp_size_lba -lt 1 -or
+        $profile.windows_boot_manager_bytes -lt 1 -or $profile.windows_boot_manager_bytes -gt 16MB -or
+        $profile.windows_boot_manager_sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Unexpected local profile.' }
+    $esp = @(Get-Partition | Where-Object { $_.IsSystem -and $_.Guid -eq ([guid]$profile.esp_guid).ToString('B') })
+    if ($esp.Count -ne 1 -or $esp[0].GptType -ne '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}') { throw 'The reviewed ESP is not the active system partition.' }
+    $disk = Get-Disk -Number $esp[0].DiskNumber
+    if ($disk.LogicalSectorSize -ne 512 -or $esp[0].PartitionNumber -ne $profile.esp_partition -or
+        $esp[0].Offset -ne ([uint64]$profile.esp_start_lba * 512) -or $esp[0].Size -ne ([uint64]$profile.esp_size_lba * 512) -or
+        $profile.volume_path.TrimEnd('\') -ne ('\\?\Volume{' + ([guid]$profile.esp_guid).ToString() + '}')) { throw 'ESP geometry or volume identity changed.' }
     $boot = $profile.volume_path + 'EFI\Microsoft\Boot\bootmgfw.efi'
     $bootHash = (Get-FileHash -LiteralPath $boot).Hash.ToLowerInvariant()
-    if ((Get-Item -LiteralPath $boot).Length -ne 3086680 -or
-        $bootHash -ne '2d60a2203865122dad22772136b3d905167d9dcf926d602bb5f48b3b6668abec' -or
-        $bootHash -ne $profile.windows_boot_manager_sha256) { throw 'Windows loader does not match the reviewed image.' }
+    if ((Get-Item -LiteralPath $boot).Length -ne $profile.windows_boot_manager_bytes -or
+        $bootHash -ne $profile.windows_boot_manager_sha256 -or
+        (Get-AuthenticodeSignature -LiteralPath $boot).Status -ne 'Valid') { throw 'Windows loader does not match the reviewed signed image.' }
     $guid = ([guid]$profile.esp_guid).ToString().Split('-')
     $tail = $guid[3] + $guid[4]
     $bytes = for ($i = 0; $i -lt 16; $i += 2) { '0x' + $tail.Substring($i,2) }
     $header = '/* Local partition identity; generated from local/profile.json. */' + "`r`n" +
-        '#define GU_WINDOWS_PARTITION_INITIALIZER {0x' + $guid[0] + ',0x' + $guid[1] + ',0x' + $guid[2] + ',{' + ($bytes -join ',') + '}}' + "`r`n"
+        '#define GU_WINDOWS_PARTITION_INITIALIZER {0x' + $guid[0] + ',0x' + $guid[1] + ',0x' + $guid[2] + ',{' + ($bytes -join ',') + '}}' + "`r`n" +
+        '#define GU_WINDOWS_PARTITION_NUMBER ' + $profile.esp_partition + 'u' + "`r`n" +
+        '#define GU_WINDOWS_START_LBA ' + $profile.esp_start_lba + 'ULL' + "`r`n" +
+        '#define GU_WINDOWS_SIZE_LBA ' + $profile.esp_size_lba + 'ULL' + "`r`n" +
+        '#define GU_WINDOWS_IMAGE_BYTES ' + $profile.windows_boot_manager_bytes + 'u' + "`r`n" +
+        '#define GU_WINDOWS_IMAGE_SHA256 "' + $profile.windows_boot_manager_sha256 + '"' + "`r`n"
     $privateHeader = '../../local/unlock-boot-profile.h'
     if (Test-Path -LiteralPath $privateHeader) {
         if ([IO.File]::ReadAllText((Resolve-Path -LiteralPath $privateHeader)) -cne $header) { throw 'Existing private header differs; inspect it before replacing.' }

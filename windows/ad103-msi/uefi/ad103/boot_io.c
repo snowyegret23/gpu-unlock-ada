@@ -33,8 +33,8 @@ static BOOLEAN Inspect(const EFI_DEVICE_PATH_PROTOCOL *p,UINTN *size,BOOLEAN *us
     if(p->Type==MEDIA_DEVICE_PATH&&p->SubType==MEDIA_HARDDRIVE_DP) {
       if(n!=sizeof(HARDDRIVE_DEVICE_PATH)||++hd!=1)return FALSE;
       const HARDDRIVE_DEVICE_PATH *d=(const VOID *)p;
-      if(d->MBRType==2&&d->SignatureType==2&&d->PartitionNumber==1&&d->PartitionStart==2048&&
-         d->PartitionSize==409600&&!memcmp(d->Signature,&WindowsPartition,16))*windows=TRUE;
+      if(d->MBRType==2&&d->SignatureType==2&&d->PartitionNumber==GU_WINDOWS_PARTITION_NUMBER&&d->PartitionStart==GU_WINDOWS_START_LBA&&
+         d->PartitionSize==GU_WINDOWS_SIZE_LBA&&!memcmp(d->Signature,&WindowsPartition,16))*windows=TRUE;
     }
     at+=n;p=(const VOID *)((const UINT8 *)p+n);
   }
@@ -133,9 +133,9 @@ EFI_STATUS GuBootLoadWindows(VOID) {
   s=b->HandleProtocol(volume,&FsGuid,(VOID **)&fs);
   if(s==EFI_SUCCESS&&fs)s=fs->OpenVolume(fs,&root);else s=EFI_UNSUPPORTED;
   if(s!=EFI_SUCCESS||!root)return EFI_DEVICE_ERROR;
-  VOID *bytes=NULL;s=ReadFile(root,WindowsName,3086680,&bytes);
+  VOID *bytes=NULL;s=ReadFile(root,WindowsName,GU_WINDOWS_IMAGE_BYTES,&bytes);
   EFI_STATUS closed=root->Close(root);if(s==EFI_SUCCESS)s=closed;
-  if(s==EFI_SUCCESS&&!GuHashMatches(bytes,3086680,"2d60a2203865122dad22772136b3d905167d9dcf926d602bb5f48b3b6668abec"))s=EFI_CRC_ERROR;
+  if(s==EFI_SUCCESS&&!GuHashMatches(bytes,GU_WINDOWS_IMAGE_BYTES,GU_WINDOWS_IMAGE_SHA256))s=EFI_CRC_ERROR;
   UINTN node_bytes=4+sizeof(WindowsName),total=path_bytes-4+node_bytes+4;
   UINT8 *path=NULL;
   if(s==EFI_SUCCESS){path=GuAlloc(total);if(!path)s=EFI_OUT_OF_RESOURCES;}
@@ -144,7 +144,7 @@ EFI_STATUS GuBootLoadWindows(VOID) {
     node[0]=MEDIA_DEVICE_PATH;node[1]=MEDIA_FILEPATH_DP;node[2]=(UINT8)node_bytes;node[3]=(UINT8)(node_bytes>>8);
     memcpy(node+4,WindowsName,sizeof(WindowsName));node+=node_bytes;
     node[0]=END_DEVICE_PATH_TYPE;node[1]=END_ENTIRE_DEVICE_PATH_SUBTYPE;node[2]=4;node[3]=0;
-    s=b->LoadImage(FALSE,Self,(VOID *)path,bytes,3086680,&Windows);
+    s=b->LoadImage(FALSE,Self,(VOID *)path,bytes,GU_WINDOWS_IMAGE_BYTES,&Windows);
   }
   GuFree(bytes);GuFree(path);
   if(s==EFI_SUCCESS) {
