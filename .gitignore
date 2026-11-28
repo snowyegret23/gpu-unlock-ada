@@ -44,3 +44,8 @@ Module.symvers
 /windows/ad103-msi/emergency/
 /windows/ad103-msi/**/build/
 /windows/ad103-msi/**/*.pdb
+
+# ASUS AD103 machine captures and diagnostic build outputs
+/windows/ad103-asus/local/
+/windows/ad103-asus/**/build/
+/windows/ad103-asus/**/*.pdb

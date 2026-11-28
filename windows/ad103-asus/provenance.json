@@ -1,0 +1,10 @@
+{
+  "diagnostic_source": "../ad103-msi/uefi/diagnostic",
+  "diagnostic_commit": "ec937002dbef74de93470fae7e965efaeaa68405",
+  "transaction_reference_repository": "https://github.com/Goldlionren/gpu-unlock-4080s",
+  "transaction_reference_commit": "3aa822be4233e86d782abb7b62918bdc5e30584b",
+  "target": "ASUS RTX 4080 SUPER 10de:2702 / 1043:8962 A1; Gigabyte B650M AORUS ELITE AX ICE F35",
+  "changes": "Exact ASUS diagnostic identity, Windows-observed BAR0 and ESP binding, shared verified EDK2 headers, diagnostic boot management tests.",
+  "hardware_tested": false,
+  "unlock_implemented": true
+}

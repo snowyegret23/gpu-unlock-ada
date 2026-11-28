@@ -43,6 +43,8 @@
 # Preserve the reviewed AD103 source bytes used by build/capture hash bindings.
 /windows/ad103-msi/** -text whitespace=cr-at-eol
 /windows/ad103-msi/uefi/vendor/** -whitespace
+# Preserve ASUS build/capture hash bindings just as for the reference AD103 port.
+/windows/ad103-asus/** -text whitespace=cr-at-eol
 /README.ko.md -export-ignore
 
 # Preserve exact native RTX 4070 evidence bytes across platforms.
