@@ -28,6 +28,7 @@
 /debian -export-ignore
 # Keep published evidence bytes identical on Windows and Linux clones.
 /docs/evidence/ada2705/* -text
+/docs/evidence/ada2803/* -text
 /docs/evidence/rtx4090/* -text
 /docs/evidence/rtx4090-pr1-stock/* -text
 /docs/evidence/rtx4090-pr1-stock/gemm_bench.cu -export-ignore
@@ -43,3 +44,6 @@
 /windows/ad103-msi/** -text whitespace=cr-at-eol
 /windows/ad103-msi/uefi/vendor/** -whitespace
 /README.ko.md -export-ignore
+
+# Preserve exact native RTX 4070 evidence bytes across platforms.
+/docs/evidence/ada2786/* -text
