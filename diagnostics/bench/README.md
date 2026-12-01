@@ -65,3 +65,35 @@ The [testing guide](../../docs/testing.md) gives a stock/unlocked collection
 workflow, including the separate large cuBLAS GEMM probe. The
 [matched RTX 4090 evidence](../../docs/evidence/rtx4090-pr1-matched/README.md)
 records both improved and unchanged cases, numerical checks and telemetry.
+
+## KoboldCpp inference benchmark
+
+**English** | [한국어](README_ko.md)
+
+Start KoboldCpp separately with a loaded model and an idle local API. Use the
+same binary, model/quantization, GPU layers, backend, KV cache, context size,
+batch size and thread settings for both runs. Disable prompt reuse
+(`--nofastforward`), keep parallel requests off, and pause other clients.
+The API prompt count does not tell you how many tokens were reused from cache.
+
+For a 128 Ki-token context with approximately 125,000 prompt tokens:
+
+```powershell
+$bench = 'diagnostics/bench/koboldcpp_bench.py'
+python $bench run --context 131072 --prompt-tokens 125000 --generate 128 --label baseline --settings-id same-config --output baseline.json
+python $bench run --context 131072 --prompt-tokens 125000 --generate 128 --label candidate --settings-id same-config --output candidate.json
+python $bench compare baseline.json candidate.json
+```
+
+Run each capture only after starting the server in its corresponding
+configuration. Set `--settings-id` to an identifier for the matching launch
+settings and model file. Use `--url http://127.0.0.1:PORT` for a different local
+port; a protected server reads its bearer token from `KOBOLDCPP_API_KEY`.
+
+The tool reports median and range for prompt processing (prefill), generation
+(decode), and end-to-end request time. It excludes warm-up samples, uses
+synthetic prompts, and rejects missing timings, short generation, mismatched
+token counts and detectable competing requests. It does not change GPU
+settings or verify hardware state. Lower wall time and higher token
+throughput are better. Repeat the pair to check for thermal or run-to-run
+variation before attributing a speed difference to the configuration.
