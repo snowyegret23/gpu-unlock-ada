@@ -97,3 +97,42 @@ token counts and detectable competing requests. It does not change GPU
 settings or verify hardware state. Lower wall time and higher token
 throughput are better. Repeat the pair to check for thermal or run-to-run
 variation before attributing a speed difference to the configuration.
+
+### 128K and 256K context quality
+
+With a model loaded in KoboldCpp, run this from the repository root. The default
+evaluates both windows and sends six generation requests per window.
+
+```powershell
+python diagnostics/bench/koboldcpp_bench.py quality --output quality.json
+```
+
+128K and 256K are context windows of 131,072 and 262,144 tokens. Allocate
+262,144 tokens to evaluate both in one launch. To evaluate a single window or
+repeat with more ledgers, use `--contexts 128k --repeat 3 --seed 42`.
+`--url`, `--timeout`, `KOBOLDCPP_API_KEY` and `--settings-id` are also available.
+Prompt caching can stay enabled for quality. Pause other generation clients.
+
+Each seed produces an English dispatch ledger. Both windows use the same
+questions and answers. The longer ledger includes more unrelated records.
+
+| Task | Evidence the model needs |
+| --- | --- |
+| Recall at 10%, 50%, 90% | Find the seal for a named parcel at each position. |
+| Two-hop lookup | Identify the parcel assigned to a courier near the start, then retrieve its seal near the end. |
+| Latest state | Return the courier's last station after two changes. |
+| Missing record | Return `UNKNOWN` for a parcel absent from the ledger. |
+
+The server tokenizer sizes each complete prompt to between 40 and 136 tokens
+below the requested window, including room for a 32-token answer. The runner
+checks the server's reported input count within one token and accepts early EOS.
+It grades the entire answer after trimming whitespace and folding case.
+Additional guesses or explanations score zero.
+
+The JSON records each question, expected and actual answer, prompt hash, input
+counts, and token offsets of the three evidence groups. It reports correct/total
+and accuracy per task and window, plus the 256K minus 128K difference in
+percentage points when both finish. Repeats use consecutive seeds. An unsupported
+window or an invalid generation has no aggregate score. The output retains
+verified cases and the command exits with status 1 for an incomplete run.
+A completed run with wrong answers exits with status 0. Use a fresh output path.

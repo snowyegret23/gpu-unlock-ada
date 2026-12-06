@@ -1,5 +1,6 @@
 """Measure local KoboldCpp inference; compare matching runs without changing GPU state."""
 import argparse
+import hashlib
 import ipaddress
 import json
 import math
@@ -12,6 +13,11 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__:
+    from . import koboldcpp_quality as suite
+else:
+    import koboldcpp_quality as suite
 
 
 SCHEMA = 1
@@ -106,23 +112,16 @@ def find_units(api, target):
     return lo
 
 
-def trial(api, sample, units, config):
-    prompt = make_prompt(sample, units)
-    expected = token_count(api, prompt)
-    # Tokenizer settings and prefixes can differ by a few tokens between trials.
-    if (abs(expected - config["prompt_target"]) > 8
-            or expected + config["generate"] > config["context"]):
-        raise BenchError("Tokenized prompt differs from target or exceeds the request context.")
+def checked_generation(api, prompt, context, length, seed, ban_eos):
     before = api.request("/api/extra/perf")
     if integer(before, "queue") or before.get("idle", 1) == 0:
         raise BenchError("KoboldCpp is busy. Pause SillyTavern or other clients and retry.")
-    seed = 314159 + sample
     start = time.perf_counter()
     result = api.request("/api/v1/generate", {
-        "prompt": prompt, "max_context_length": config["context"],
-        "max_length": config["generate"], "temperature": 0.1, "top_k": 1,
+        "prompt": prompt, "max_context_length": context,
+        "max_length": length, "temperature": 0.1, "top_k": 1,
         "top_p": 1.0, "rep_pen": 1.0, "sampler_seed": seed,
-        "use_default_badwordsids": True, "ban_eos_token": True,
+        "use_default_badwordsids": True, "ban_eos_token": ban_eos,
         "stop_sequence": [],
     })
     wall = time.perf_counter() - start
@@ -135,13 +134,24 @@ def trial(api, sample, units, config):
     if (integer(after, "total_gens") != integer(before, "total_gens") + 1
             or integer(after, "last_seed") != seed or integer(after, "queue")
             or after.get("idle", 1) == 0):
-        raise BenchError("Another request or a server restart changed the timing record; retry on an idle server.")
+        raise BenchError("Another request or a server restart changed the generation record. Retry on an idle server.")
     try:
         generated = result["results"][0]
     except (KeyError, IndexError, TypeError):
         raise BenchError("KoboldCpp did not return a generation result.") from None
     if not isinstance(generated, dict) or not isinstance(generated.get("text"), str):
         raise BenchError("KoboldCpp did not return generated text.")
+    return generated, after, wall
+
+
+def trial(api, sample, units, config):
+    prompt = make_prompt(sample, units)
+    expected = token_count(api, prompt)
+    if (abs(expected - config["prompt_target"]) > 8
+            or expected + config["generate"] > config["context"]):
+        raise BenchError("Tokenized prompt differs from target or exceeds the request context.")
+    seed = 314159 + sample
+    generated, after, wall = checked_generation(api, prompt, config["context"], config["generate"], seed, True)
     n_prompt = integer(after, "last_input_count", 1)
     n_gen = integer(after, "last_token_count", 1)
     if n_gen != config["generate"] or generated.get("completion_tokens", n_gen) != n_gen:
@@ -177,6 +187,14 @@ def metadata_text(obj, key):
     return val
 
 
+def server_identity(api):
+    version = api.request("/api/extra/version")
+    if version.get("parallelrequests", 1) > 1 or version.get("defaults_modified", False):
+        raise BenchError("Use single-request mode and disable server-side generation defaults for this benchmark.")
+    return {"koboldcpp": metadata_text(version, "version"),
+            "model": metadata_text(api.request("/api/v1/model"), "result")}
+
+
 def run(args):
     if args.output.exists():
         raise BenchError(f"Output already exists: {args.output}.")
@@ -186,14 +204,10 @@ def run(args):
     server_context = integer(api.request("/api/extra/true_max_context_length"), "value", 1)
     if args.context > server_context:
         raise BenchError(f"Server allocated {server_context} tokens, fewer than --context.")
-    version = api.request("/api/extra/version")
-    if version.get("parallelrequests", 1) > 1 or version.get("defaults_modified", False):
-        raise BenchError("Use single-request mode and disable server-side generation defaults for this benchmark.")
     config = {
         "context": args.context, "allocated_context": server_context, "prompt_target": args.prompt_tokens,
         "generate": args.generate, "warmup": args.warmup, "repeat": args.repeat,
-        "koboldcpp": metadata_text(version, "version"),
-        "model": metadata_text(api.request("/api/v1/model"), "result"),
+        **server_identity(api),
         "settings_id": args.settings_id,
     }
     units = find_units(api, args.prompt_tokens)
@@ -245,6 +259,117 @@ def compare(args):
         print(f"{key}: {before:.3f} -> {after:.3f} ({(after / before - 1) * 100:+.2f}%)")
 
 
+def quality_window(text):
+    sizes = {"128k": suite.WINDOWS[0], "256k": suite.WINDOWS[1], **{str(n): n for n in suite.WINDOWS}}
+    if text.lower() not in sizes:
+        raise argparse.ArgumentTypeError("choose 128k (131072) or 256k (262144)")
+    return sizes[text.lower()]
+
+
+def evaluate_ledger(api, context, seed, trial):
+    def count(text):
+        return token_count(api, text)
+
+    print(f"{context} / {seed}: sizing the ledger", file=sys.stderr, flush=True)
+    ledger = suite.Ledger(seed)
+    document = ledger.fit(context, count)
+    trial["anchor_group_start_tokens"] = {
+        str(depth): count(document[:document.index(lines[0])]) for depth, lines in ledger.anchors.items()
+    }
+    budget = context - suite.ANSWER_TOKENS - suite.SPECIAL_TOKEN_MARGIN
+    for index, question in enumerate(ledger.questions):
+        prompt = document + question.suffix
+        tokens = count(prompt)
+        if not budget - suite.FIT_TOLERANCE <= tokens <= budget:
+            raise BenchError(f"{question.task}: tokenized prompt ({tokens}) is outside the {context}-token target.")
+        sampler_seed = (seed * len(ledger.questions) + index) % 2147483646 + 1
+        generated, perf, _ = checked_generation(api, prompt, context, suite.ANSWER_TOKENS, sampler_seed, False)
+        if perf.get("stop_reason", 0) not in (0, 1, 2) or generated.get("finish_reason", "stop") not in ("stop", "length"):
+            raise BenchError(f"{question.task}: generation failed on the server.")
+        actual = integer(perf, "last_input_count", 1)
+        if abs(actual - tokens) > 1:
+            raise BenchError(f"{question.task}: prompt token mismatch ({tokens} tokenized, {actual} in perf).")
+        if "prompt_tokens" in generated and integer(generated, "prompt_tokens") != actual:
+            raise BenchError(f"{question.task}: generation and perf report different prompt lengths.")
+        decoded = integer(perf, "last_token_count")
+        answer = generated["text"]
+        if decoded > suite.ANSWER_TOKENS or (decoded == 0 and answer.strip()):
+            raise BenchError(f"{question.task}: invalid completion token count.")
+        if "completion_tokens" in generated and integer(generated, "completion_tokens") != decoded:
+            raise BenchError(f"{question.task}: generation and perf report different completion lengths.")
+        correct = answer.strip().casefold() == question.answer.casefold()
+        trial["cases"].append({
+            "task": question.task, "question": question.text, "expected": question.answer, "response": answer,
+            "correct": correct, "prompt_tokens": tokens, "server_prompt_tokens": actual, "generated_tokens": decoded,
+            "sampler_seed": sampler_seed, "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        })
+        print(f"{context} / {seed} / {question.task}: {'correct' if correct else 'incorrect'} "
+              f"({actual} input tokens)", file=sys.stderr, flush=True)
+
+
+def quality_scores(cases):
+    correct = sum(case["correct"] for case in cases)
+    return {"correct": correct, "total": len(cases), "accuracy": correct / len(cases)}
+
+
+def evaluate_window(api, result, args, identity):
+    context = result["context"]
+    for i in range(args.repeat):
+        trial = {"seed": args.seed + i, "cases": []}
+        result["trials"].append(trial)
+        evaluate_ledger(api, context, trial["seed"], trial)
+    if server_identity(api) != identity:
+        raise BenchError("The model or KoboldCpp version changed during evaluation.")
+    cases = [case for trial in result["trials"] for case in trial["cases"]]
+    summary = quality_scores(cases)
+    summary["by_task"] = {
+        task: quality_scores([c for c in cases if c["task"] == task])
+        for task in dict.fromkeys(c["task"] for c in cases)
+    }
+    result.update(status="complete", summary=summary)
+    print(f"{context}: {summary['correct']}/{summary['total']} ({summary['accuracy']:.1%})")
+
+
+def quality(args):
+    if len(set(args.contexts)) != len(args.contexts):
+        raise BenchError("Specify each quality window once.")
+    if args.output.exists():
+        raise BenchError(f"Output already exists: {args.output}.")
+    api = Api(args.url, args.timeout)
+    allocated = integer(api.request("/api/extra/true_max_context_length"), "value", 1)
+    identity = server_identity(api)
+    config = {**identity, "allocated_context": allocated, "settings_id": args.settings_id,
+              "seed": args.seed, "repeat": args.repeat, "answer_tokens": suite.ANSWER_TOKENS}
+    results = [{"context": n, "status": "not_run", "trials": [], "summary": None} for n in args.contexts]
+    report = {"schema": 1, "benchmark": "dispatch-ledger-v1", "utc": datetime.now(timezone.utc).isoformat(),
+              "config": config, "contexts": results, "delta_256k_minus_128k_pp": None}
+    with args.output.open("x", encoding="utf-8", newline="\r\n") as report_file:
+        try:
+            for result in results:
+                context = result["context"]
+                if context > allocated:
+                    result.update(status="unsupported", error=f"Server allocated {allocated} tokens.")
+                    print(f"{context}: unsupported ({allocated} allocated)", file=sys.stderr)
+                    continue
+                result["status"] = "interrupted"
+                try:
+                    evaluate_window(api, result, args, identity)
+                except (BenchError, ValueError, OSError) as error:
+                    result.update(status="error", error=str(error))
+                    print(f"{context}: {error}", file=sys.stderr)
+                    break
+            scores = {r["context"]: r["summary"]["accuracy"] for r in results if r["status"] == "complete"}
+            if all(n in scores for n in suite.WINDOWS):
+                delta = 100 * (scores[suite.WINDOWS[1]] - scores[suite.WINDOWS[0]])
+                report["delta_256k_minus_128k_pp"] = round(delta, 6)
+                print(f"256K minus 128K: {delta:+.2f} percentage points")
+        finally:
+            json.dump(report, report_file, indent=2, allow_nan=False)
+            report_file.write("\n")
+    if any(result["status"] != "complete" for result in results):
+        raise BenchError(f"Incomplete quality run. See {args.output} for details.")
+
+
 def bounded(minimum, maximum):
     def parse(text):
         value = int(text)
@@ -274,6 +399,16 @@ def main(argv=None):
     diff.add_argument("baseline", type=Path)
     diff.add_argument("candidate", type=Path)
     diff.set_defaults(handler=compare)
+    quality_parser = sub.add_parser("quality", help="score long-context retrieval and reasoning on a local server")
+    quality_parser.add_argument("--contexts", type=quality_window, nargs="+", default=suite.WINDOWS,
+                                metavar="WINDOW", help="128k and/or 256k (default: both)")
+    quality_parser.add_argument("--url", default="http://127.0.0.1:5001")
+    quality_parser.add_argument("--timeout", type=bounded(1, 86400), default=1800, help="per-request timeout in seconds")
+    quality_parser.add_argument("--seed", type=bounded(0, 2147483647), default=314159)
+    quality_parser.add_argument("--repeat", type=bounded(1, 100), default=1, help="number of independent ledgers per window")
+    quality_parser.add_argument("--settings-id", help="identifier for the model and launch settings")
+    quality_parser.add_argument("--output", type=Path, required=True)
+    quality_parser.set_defaults(handler=quality)
     args = parser.parse_args(argv)
     try:
         args.handler(args)
